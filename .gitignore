@@ -1,0 +1,16 @@
+# Secret key material must never be committed.
+artifacts/private/
+artifacts/store/
+.env
+
+# Enrolled-user metadata (L1 magnitudes, timestamps).
+state/
+
+# ArcIris weights and vendored upstream code.
+models/ArcIris/
+models/*.pt
+
+__pycache__/
+*.pyc
+node_modules/
+dist/

@@ -1,0 +1,23 @@
+# Client agent: the trusted component. Needs the crypto stack
+# plus the vision/embedding stack the research pipeline uses.
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.8
+python-multipart>=0.0.9
+requests>=2.32
+
+tenseal
+numpy
+sympy
+
+# OpenCV 5 removed the legacy Haar cascade API. Pinned so the
+# detector surface this code targets stays fixed; YuNet
+# (FaceDetectorYN) is present in both 4.5.4+ and 5.x.
+opencv-python-headless>=4.9,<6
+pillow>=10.3
+
+# CPU wheels: the demo runs on one machine with no GPU assumed.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.2
+torchvision>=0.17

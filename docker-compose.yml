@@ -1,0 +1,174 @@
+name: map-grhe-demo
+
+# Every published port is bound to 127.0.0.1 so nothing here is
+# reachable from outside this machine.
+
+services:
+
+  matcher:
+    build: .
+    command: uvicorn matcher_api:app --host 0.0.0.0 --port 8000
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+      MAP_GRHE_TEMPLATE_STORE: /artifacts/store/templates.json
+      MAP_GRHE_MAX_SHIFT: ${MAP_GRHE_MAX_SHIFT:-2}
+      MATCHER_API_KEY: ${MATCHER_API_KEY}
+    volumes:
+      # Public contexts only. No secret key is ever mounted here.
+      - ./artifacts/public:/artifacts/public:ro
+      # Persisted encrypted templates; survives restarts.
+      - ./artifacts/store:/artifacts/store
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request;
+          urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  decision:
+    build: .
+    command: uvicorn decision_api:app --host 0.0.0.0 --port 8001
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+      DECISION_API_KEY: ${DECISION_API_KEY}
+      MAX_REQUESTS_PER_CLIENT: ${MAX_REQUESTS_PER_CLIENT:-2000}
+    volumes:
+      # The only service that gets the secret contexts.
+      - ./artifacts:/artifacts:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request;
+          urllib.request.urlopen('http://localhost:8001/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  client-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.client-agent
+    command: >-
+      uvicorn client_agent.main:app --host 0.0.0.0 --port 8002
+      --timeout-keep-alive 120
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+      MAP_GRHE_MODEL_DIR: /models
+      MAP_GRHE_ENROLLMENT_STORE: /state/enrollments.json
+      MAP_GRHE_CANDIDATE_SCALES: ${MAP_GRHE_CANDIDATE_SCALES:-512,1024,2048,4096,8192}
+      MAP_GRHE_MAX_SHIFT: ${MAP_GRHE_MAX_SHIFT:-2}
+      MATCHER_URL: http://matcher:8000
+      DECISION_URL: http://decision:8001
+      # Internal keys. Attached server-side only; a caller of
+      # this service never receives them.
+      MATCHER_API_KEY: ${MATCHER_API_KEY}
+      DECISION_API_KEY: ${DECISION_API_KEY}
+      # The distinct outer key callers of client-agent present.
+      CLIENT_API_KEY: ${CLIENT_API_KEY}
+      MAX_CLIENT_REQUESTS: ${MAX_CLIENT_REQUESTS:-2000}
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+    volumes:
+      - ./artifacts/public:/artifacts/public:ro
+      - ./models:/models:ro
+      - ./state:/state
+    ports:
+      - "127.0.0.1:8002:8002"
+    depends_on:
+      matcher:
+        condition: service_healthy
+      decision:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request;
+          urllib.request.urlopen('http://localhost:8002/api/v1/health')"
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    environment:
+      # nginx injects this so the browser never holds any key.
+      CLIENT_API_KEY: ${CLIENT_API_KEY}
+      CLIENT_AGENT_URL: http://client-agent:8002
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      - client-agent
+    restart: unless-stopped
+
+  # One-shot helper: generate the CRT-BFV profiles for the low
+  # precision rungs. Not started by `docker compose up`.
+  #
+  #   docker compose run --rm profilegen
+  profilegen:
+    build: .
+    profiles:
+      - tools
+    command: python scripts/generate_profiles.py
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+    volumes:
+      - ./artifacts:/app/artifacts
+
+  # Validates the ported pipeline against the frozen IITD
+  # calibration, using the real ArcIris extractor.
+  #
+  #   IITD_ROOT="/path/to/IITD Database" \
+  #     docker compose run --rm validator
+  validator:
+    build:
+      context: .
+      dockerfile: Dockerfile.client-agent
+    profiles:
+      - tools
+    command: python scripts/validate_pipeline.py
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+      MAP_GRHE_MODEL_DIR: /models
+      IITD_ROOT: /data
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+    volumes:
+      - ./artifacts/public:/artifacts/public:ro
+      - ./models:/models:ro
+      - ./scripts:/app/scripts:ro
+      - ${IITD_ROOT:-./models}:/data:ro
+
+  # Acceptance tests for the user-keyed matcher store and the
+  # full ciphertext path. Uses synthetic graphs, so it needs no
+  # camera and no ArcIris weights.
+  #
+  #   docker compose run --rm tester
+  tester:
+    build: .
+    profiles:
+      - tools
+    command: python scripts/test_matcher_store.py
+    environment:
+      MAP_GRHE_ARTIFACT_ROOT: /artifacts
+      MATCHER_URL: http://matcher:8000
+      DECISION_URL: http://decision:8001
+      MATCHER_API_KEY: ${MATCHER_API_KEY}
+      DECISION_API_KEY: ${DECISION_API_KEY}
+      TEST_SCALES: ${TEST_SCALES:-4096}
+    volumes:
+      - ./artifacts/public:/artifacts/public:ro
+      - ./scripts:/app/scripts:ro

@@ -1,0 +1,24 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# opencv-python-headless still wants glib; libgomp is torch's
+# OpenMP runtime.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libglib2.0-0 \
+      libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-client-agent.txt .
+
+RUN pip install --no-cache-dir -r requirements-client-agent.txt
+
+COPY client_agent ./client_agent
+
+# The ArcIris weights are mounted at /models, never baked into
+# the image.
+ENV MAP_GRHE_MODEL_DIR=/models \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8002
